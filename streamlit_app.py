@@ -5,7 +5,7 @@
 # - 直接在 VS Code 里运行；若未通过 streamlit run 启动，会自动重启为 streamlit run
 # - 指标自由选 / 逐项是否归一（Min–Max）
 # - 榜单展示 + CSV/Excel 下载 + Plotly 水平条形图
-# - 🤖 AI同学：支持 DeepSeek、豆包、智谱
+# - 🤖 AI同学：支持 DeepSeek、豆包、智谱（已移除旧模型）
 # - 🎓 AI同学：让AI扮演学生生成评选方案
 # - 📋 方案生成：一键生成JSON方案，并自动校验公式字母
 # 依赖：pip install streamlit pandas numpy openpyxl plotly openai xlrd
@@ -15,6 +15,7 @@ import os, sys
 import re
 import json
 import time
+import html
 from typing import List, Dict, Any, Optional, Tuple
 
 # --- 自启动：若不是 streamlit run 环境，则自动以 streamlit 方式重启自己 ---
@@ -838,20 +839,30 @@ if id_cols and len(rank_df) > 0:
     chart_count = min(15, int(topk), len(rank_df))
     chart_data = rank_df.head(chart_count).copy().iloc[::-1].reset_index(drop=True)
 
-    # 重点优化：默认状态下完整显示 Top 15 的每一位同学。
-    # 旧版字号过大且图表高度偏低，Plotly 会自动跳过部分 Y 轴标签；
-    # 这里通过 tickmode='array' 强制显示全部标签，并按人数动态增加高度。
+    # 关键修复：不再把姓名只交给 Plotly 的 y 轴自动刻度。
+    # Plotly 在字号较大或高度不足时会自动抽样刻度，导致只显示 1、3、5、7、9。
+    # 这里使用“数值型 y 轴 + 左侧逐行 annotation 标签”，每个学生名次都是独立文本，默认状态也不会被抽样隐藏。
     scale = st.slider("图表缩放比例", min_value=0.8, max_value=1.8, value=1.0, step=0.1)
-    title_font_px = int(30 * scale)
-    axis_title_font_px = int(18 * scale)
-    tick_font_px = int(17 * scale)
-    value_font_px = int(17 * scale)
-    row_height_px = int(52 * scale)
-    chart_height_px = max(680, chart_count * row_height_px + int(180 * scale))
+    title_font_px = int(28 * scale)
+    axis_title_font_px = int(17 * scale)
+    tick_font_px = int(15 * scale)
+    label_font_px = int(16 * scale)
+    value_font_px = int(16 * scale)
+    row_height_px = int(54 * scale)
+    chart_height_px = max(760, chart_count * row_height_px + int(170 * scale))
 
-    chart_labels = [f"第{int(row['Rank'])}名｜{row[id_cols[0]]}" for _, row in chart_data.iterrows()]
-    max_label_len = max((len(str(label)) for label in chart_labels), default=8)
-    left_margin_px = min(max(130, max_label_len * 11), 340)
+    y_positions = list(range(chart_count))
+    chart_labels = []
+    hover_labels = []
+    for _, row in chart_data.iterrows():
+        name_text = str(row[id_cols[0]])
+        rank_text = f"第{int(row['Rank'])}名"
+        label = f"{rank_text}｜{name_text}"
+        chart_labels.append(label)
+        hover_labels.append(html.escape(label))
+
+    max_label_len = max((len(label) for label in chart_labels), default=8)
+    left_margin_px = min(max(190, max_label_len * 13), 420)
 
     colors = []
     for i in range(len(chart_data)):
@@ -867,21 +878,38 @@ if id_cols and len(rank_df) > 0:
     score_max = float(chart_data['Score'].max()) if len(chart_data) else 0.0
     score_min = float(chart_data['Score'].min()) if len(chart_data) else 0.0
     score_span = max(score_max - score_min, abs(score_max), 1.0)
-    x_left = min(0.0, score_min) - score_span * 0.03
-    x_right = score_max + score_span * 0.14
+    x_left = min(0.0, score_min) - score_span * 0.02
+    x_right = score_max + score_span * 0.18
 
     fig = go.Figure()
     fig.add_trace(go.Bar(
-        y=chart_labels,
+        y=y_positions,
         x=chart_data['Score'],
         orientation='h',
         marker=dict(color=colors, line=dict(color='rgba(50, 50, 50, 0.8)', width=1)),
         text=[f"{score:.2f}" for score in chart_data['Score']],
         textposition='outside',
         textfont=dict(size=value_font_px, color='black'),
+        customdata=hover_labels,
         cliponaxis=False,
-        hovertemplate='<b>%{y}</b><br>得分: %{x:.2f}<extra></extra>'
+        hovertemplate='<b>%{customdata}</b><br>得分: %{x:.2f}<extra></extra>'
     ))
+
+    # 左侧逐行姓名/名次标签：用 annotation 而不是 y 轴刻度，避免被 Plotly 自动省略。
+    for y, label in zip(y_positions, chart_labels):
+        fig.add_annotation(
+            x=-0.012,
+            y=y,
+            xref='paper',
+            yref='y',
+            text=html.escape(label),
+            showarrow=False,
+            xanchor='right',
+            yanchor='middle',
+            align='right',
+            font=dict(size=label_font_px, color='#111827')
+        )
+
     fig.update_layout(
         title=dict(
             text=f"🏆 阅读之星排行榜 Top {chart_count}",
@@ -898,27 +926,25 @@ if id_cols and len(rank_df) > 0:
             zeroline=False
         ),
         yaxis=dict(
-            type='category',
             tickmode='array',
-            tickvals=chart_labels,
-            ticktext=chart_labels,
-            categoryorder='array',
-            categoryarray=chart_labels,
-            tickfont=dict(size=tick_font_px),
-            automargin=True,
-            showgrid=False
+            tickvals=y_positions,
+            ticktext=[""] * chart_count,
+            showticklabels=False,
+            range=[-0.7, chart_count - 0.3],
+            showgrid=False,
+            fixedrange=False
         ),
         plot_bgcolor='rgba(0,0,0,0)',
         paper_bgcolor='rgba(0,0,0,0)',
         height=chart_height_px,
-        margin=dict(l=left_margin_px, r=110, t=90, b=70),
+        margin=dict(l=left_margin_px, r=125, t=90, b=70),
         showlegend=False,
-        bargap=0.22,
+        bargap=0.24,
         uniformtext_minsize=max(10, int(12 * scale)),
         uniformtext_mode='show'
     )
     fig.update_xaxes(showgrid=True, gridwidth=1, gridcolor='rgba(128, 128, 128, 0.2)')
-    fig.update_yaxes(showgrid=False)
+    st.caption("已固定显示 Top 15 每一位同学的标签；不需要放大也不会只显示奇数/偶数名次。")
     st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True, "displayModeBar": True})
 
 # ------------------------- Download buttons -------------------------
@@ -932,26 +958,24 @@ st.download_button("下载排名（Excel）", data=excel_bytes(rank_df, sheet="R
 # ------------------------- ④ AI模型配置 -------------------------
 st.sidebar.header("③ AI同学模型配置")
 
-available_models = list(MODEL_CONFIGS.keys())
+available_models = ["DeepSeek", "豆包", "智谱"]
+# 使用全新的 widget key，避免浏览器/Streamlit 沿用旧版本里的模型选择状态。
 selected_models = st.sidebar.multiselect(
     "选择要使用的AI同学",
     available_models,
     default=available_models,
+    key="ai_student_models_deepseek_doubao_zhipu_final",
 )
 
-st.sidebar.caption("API Key 不在页面填写，统一从 Streamlit Secrets / 环境变量读取。")
+st.sidebar.caption("API Key 不在页面填写，统一从 Streamlit Secrets / 环境变量读取。模型 ID 已固定预置在代码里。")
 
 model_configs = {}
 for model in selected_models:
     base_config = MODEL_CONFIGS[model]
     api_key, key_source = get_api_key_for_model(model)
+    model_id = base_config["model_id"]
     with st.sidebar.expander(f"配置 {model}", expanded=False):
-        model_id = st.text_input(
-            f"{model} 模型ID",
-            value=base_config["model_id"],
-            key=f"{model}_id",
-            help="模型ID已按你的要求预置；一般不需要修改。"
-        )
+        st.markdown("**模型 ID：**")
         st.code(model_id, language="text")
         if api_key:
             st.success(f"已读取 API Key：{key_source}")
